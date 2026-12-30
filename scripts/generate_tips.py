@@ -1,45 +1,74 @@
 import datetime
 import json
 import os
-import random
+import urllib.request
 
-POOL = [
-    {"league": "Premier League", "time": "18:30", "home": "Arsenal", "away": "West Ham", "pickFr": "Victoire Arsenal", "pickEn": "Arsenal Win", "odd": 1.48, "confidence": 8},
-    {"league": "Serie A", "time": "20:45", "home": "Inter Milan", "away": "Torino", "pickFr": "Plus de 1.5 buts", "pickEn": "Over 1.5 Goals", "odd": 1.35, "confidence": 8},
-    {"league": "LaLiga", "time": "21:00", "home": "Real Madrid", "away": "Getafe", "pickFr": "Real Madrid gagne", "pickEn": "Real Madrid Win", "odd": 1.52, "confidence": 9},
-    {"league": "Ligue 1", "time": "21:00", "home": "Lyon", "away": "Brest", "pickFr": "Les 2 équipes marquent (BTTS)", "pickEn": "Both Teams To Score", "odd": 1.85, "confidence": 7},
-    {"league": "Bundesliga", "time": "17:30", "home": "Bayern Munich", "away": "Augsburg", "pickFr": "Victoire Bayern Munich", "pickEn": "Bayern Munich Win", "odd": 1.32, "confidence": 9},
-    {"league": "Champions League", "time": "21:00", "home": "PSG", "away": "Sporting CP", "pickFr": "Plus de 2.5 buts", "pickEn": "Over 2.5 Goals", "odd": 1.66, "confidence": 8},
-]
 
-def pick_combo():
-    rng = random.Random(datetime.date.today().isoformat())
-    for _ in range(200):
-        count = rng.choice([3, 4, 5])
-        sample = rng.sample(POOL, count)
-        total = 1.0
-        for m in sample:
-            total *= m["odd"]
-        if 5.0 <= total <= 10.0:
-            return sample
-    return POOL[:4]
-
-def main():
+def get_today_local_date():
     tz = datetime.timezone(datetime.timedelta(hours=1))
     now = datetime.datetime.now(tz)
-    today_iso = now.strftime("%Y-%m-%d")
-    label = now.strftime("%d/%m/%Y — 10:00")
+    return now.strftime("%Y-%m-%d"), now.strftime("%d/%m/%Y — %H:%M")
+
+
+def fetch_matches(date_str: str, token: str):
+    url = f"https://api.football-data.org/v4/matches?dateFrom={date_str}&dateTo={date_str}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "X-Auth-Token": token,
+            "User-Agent": "dinez-tips-bot/1.0",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    matches = []
+    for item in data.get("matches", []):
+        utc_date = item.get("utcDate", "")
+        time_str = ""
+        if "T" in utc_date:
+            dt = datetime.datetime.fromisoformat(utc_date.replace("Z", "+00:00"))
+            dt_local = dt.astimezone(datetime.timezone(datetime.timedelta(hours=1)))
+            time_str = dt_local.strftime("%H:%M")
+
+        home = (item.get("homeTeam") or {}).get("name") or "TBD"
+        away = (item.get("awayTeam") or {}).get("name") or "TBD"
+        league = (item.get("competition") or {}).get("name") or "Football"
+
+        matches.append(
+            {
+                "league": league,
+                "time": time_str,
+                "home": home,
+                "away": away,
+                "pickFr": "À analyser",
+                "pickEn": "To analyze",
+                "odd": None,
+                "confidence": None,
+            }
+        )
+    return matches
+
+
+def main():
+    token = os.environ.get("FOOTBALL_DATA_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("Missing FOOTBALL_DATA_TOKEN secret in GitHub Actions.")
+
+    today_iso, label = get_today_local_date()
+    matches = fetch_matches(today_iso, token)
 
     payload = {
         "matchDate": today_iso,
         "updatedLabel": label,
-        "matches": pick_combo(),
+        "source": "football-data.org",
+        "matches": matches,
     }
 
-    os.makedirs(os.path.dirname("tips.json") or ".", exist_ok=True)
     with open("tips.json", "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
         f.write("\n")
+
 
 if __name__ == "__main__":
     main()
