@@ -4,31 +4,30 @@ import os
 import urllib.error
 import urllib.request
 
-# IDs officiels des grandes ligues/coupes sur API-Football (triées par priorité)
 TOP_LEAGUE_IDS = [
-    39,   # Premier League (Angleterre)
-    140,  # La Liga (Espagne)
-    135,  # Serie A (Italie)
-    78,   # Bundesliga (Allemagne)
-    61,   # Ligue 1 (France)
-    2,    # UEFA Champions League
-    3,    # UEFA Europa League
-    848,  # UEFA Conference League
-    40,   # Championship (Angleterre)
+    39,   # Premier League
+    140,  # La Liga
+    135,  # Serie A
+    78,   # Bundesliga
+    61,   # Ligue 1
+    2,    # Champions League
+    3,    # Europa League
+    848,  # Conference League
+    40,   # Championship
     45,   # FA Cup
     48,   # EFL Cup
     143,  # Copa del Rey
     137,  # Coppa Italia
     81,   # DFB Pokal
     66,   # Coupe de France
-    88,   # Eredivisie (Pays-Bas)
-    94,   # Primeira Liga (Portugal)
-    203,  # Süper Lig (Turquie)
-    179,  # Premiership (Écosse)
-    144,  # Jupiler Pro League (Belgique)
+    88,   # Eredivisie
+    94,   # Primeira Liga
+    203,  # Süper Lig
+    179,  # Premiership
+    144,  # Jupiler Pro League
 ]
 
-MAX_MATCHES = 8  # Tu peux changer entre 5 et 10
+MAX_MATCHES = 8
 
 
 def get_today_local_date():
@@ -68,49 +67,106 @@ def parse_percent(val):
         return 0
 
 
-def fetch_prediction(fixture_id: int, api_key: str, home_name: str, away_name: str):
-    url = f"https://v3.football.api-sports.io/predictions?fixture={fixture_id}"
+def parse_float(val):
+    try:
+        return float(str(val).replace(",", ".").strip())
+    except (ValueError, TypeError):
+        return None
+
+
+def extract_odds_map(fixture_id: int, api_key: str):
+    """Récupère un dictionnaire simple des cotes principales (1X2, O/U 2.5, BTTS)."""
+    url = f"https://v3.football.api-sports.io/odds?fixture={fixture_id}"
     status, data = api_get(url, api_key)
+    odds_map = {"1": None, "X": None, "2": None, "over_25": None, "gg_yes": None}
     if status != 200 or not data:
-        return "À analyser", "To analyze", None
+        return odds_map
 
     resp_list = data.get("response") or []
     if not resp_list:
-        return "À analyser", "To analyze", None
+        return odds_map
 
-    pred = (resp_list[0].get("predictions") or {})
+    bookmakers = resp_list[0].get("bookmakers") or []
+    if not bookmakers:
+        return odds_map
+
+    # Préférer Bet365 si présent, sinon le premier bookmaker
+    chosen = next(
+        (b for b in bookmakers if "bet365" in (b.get("name") or "").lower()),
+        bookmakers[0],
+    )
+
+    for bet in chosen.get("bets") or []:
+        name = (bet.get("name") or "").lower()
+        values = bet.get("values") or []
+
+        if "match winner" in name:
+            for v in values:
+                val = str(v.get("value"))
+                if val in ("Home", "1"):
+                    odds_map["1"] = parse_float(v.get("odd"))
+                elif val in ("Draw", "X"):
+                    odds_map["X"] = parse_float(v.get("odd"))
+                elif val in ("Away", "2"):
+                    odds_map["2"] = parse_float(v.get("odd"))
+
+        elif "goals over/under" in name:
+            for v in values:
+                if str(v.get("value")).lower() == "over 2.5":
+                    odds_map["over_25"] = parse_float(v.get("odd"))
+
+        elif "both teams score" in name:
+            for v in values:
+                if str(v.get("value")).lower() == "yes":
+                    odds_map["gg_yes"] = parse_float(v.get("odd"))
+
+    return odds_map
+
+
+def build_mixed_pick(fixture_id: int, api_key: str, home: str, away: str):
+    url = f"https://v3.football.api-sports.io/predictions?fixture={fixture_id}"
+    status, data = api_get(url, api_key)
+    odds_map = extract_odds_map(fixture_id, api_key)
+
+    if status != 200 or not data or not (data.get("response") or []):
+        return "À analyser", "To analyze", "1X2", odds_map["1"], None
+
+    item = data["response"][0]
+    pred = item.get("predictions") or {}
     percent = pred.get("percent") or {}
-    advice = pred.get("advice") or ""
+    under_over = (pred.get("under_over") or "").strip()
 
     p_home = parse_percent(percent.get("home"))
     p_draw = parse_percent(percent.get("draw"))
     p_away = parse_percent(percent.get("away"))
 
-    # Traduction simple & propre du pronostic le plus probable
-    if p_home >= p_away and p_home >= p_draw:
-        if p_home >= 55:
-            pick_fr = f"Victoire {home_name}"
-            pick_en = f"{home_name} Win"
-            conf = p_home
-        else:
-            pick_fr = f"{home_name} ou Nul (1X)"
-            pick_en = f"{home_name} or Draw (1X)"
-            conf = p_home + p_draw
-    elif p_away >= p_home and p_away >= p_draw:
-        if p_away >= 55:
-            pick_fr = f"Victoire {away_name}"
-            pick_en = f"{away_name} Win"
-            conf = p_away
-        else:
-            pick_fr = f"{away_name} ou Nul (X2)"
-            pick_en = f"{away_name} or Draw (X2)"
-            conf = p_away + p_draw
-    else:
-        pick_fr = advice if advice else "Match serré (Nul)"
-        pick_en = advice if advice else "Close match (Draw)"
-        conf = max(p_home, p_draw, p_away) or None
+    # Choix varié selon la confiance et les cotes disponibles
+    candidates = []
 
-    return pick_fr, pick_en, conf
+    if p_home >= 55:
+        candidates.append((p_home, "1X2", f"Victoire {home}", f"{home} Win", odds_map["1"]))
+    elif p_home + p_draw >= 70:
+        candidates.append((p_home + p_draw, "Double chance", f"{home} ou Nul (1X)", f"{home} or Draw (1X)", odds_map["1"]))
+
+    if p_away >= 55:
+        candidates.append((p_away, "1X2", f"Victoire {away}", f"{away} Win", odds_map["2"]))
+    elif p_away + p_draw >= 70:
+        candidates.append((p_away + p_draw, "Double chance", f"{away} ou Nul (X2)", f"{away} or Draw (X2)", odds_map["2"]))
+
+    if under_over == "+2.5" and odds_map["over_25"]:
+        candidates.append((66, "Buts", "+2.5 buts", "Over 2.5 Goals", odds_map["over_25"]))
+
+    if p_home >= 40 and p_away >= 40 and odds_map["gg_yes"]:
+        candidates.append((64, "GG / BTTS", "Les 2 équipes marquent (GG)", "Both Teams to Score", odds_map["gg_yes"]))
+
+    if not candidates:
+        best_p = max(p_home, p_draw, p_away) or None
+        return "À analyser", "To analyze", "1X2", odds_map["1"], best_p
+
+    # Évite d'empiler le même marché si une cote manque, et privilégie la meilleure confiance
+    candidates.sort(key=lambda c: (c[0], 1 if c[4] else 0), reverse=True)
+    conf, market, pick_fr, pick_en, odd = candidates[0]
+    return pick_fr, pick_en, market, odd, conf
 
 
 def fetch_matches(date_str: str, api_key: str):
@@ -122,9 +178,6 @@ def fetch_matches(date_str: str, api_key: str):
 
     raw_matches = data.get("response", [])
     print(f"[DINEZ] API-Football total matches for {date_str}: {len(raw_matches)}")
-
-    if data.get("errors"):
-        print(f"[DINEZ] API-Football errors: {data['errors']}")
 
     filtered = []
     for item in raw_matches:
@@ -151,16 +204,15 @@ def fetch_matches(date_str: str, api_key: str):
 
         filtered.append((priority, time_str, fixture_id, league, home, away))
 
-    # Tri par importance de la ligue puis par heure
     filtered.sort(key=lambda x: (x[0], x[1]))
     top_candidates = filtered[:MAX_MATCHES]
 
     matches = []
     for _, time_str, fixture_id, league, home, away in top_candidates:
         if fixture_id:
-            pick_fr, pick_en, conf = fetch_prediction(fixture_id, api_key, home, away)
+            pick_fr, pick_en, market, odd, conf = build_mixed_pick(fixture_id, api_key, home, away)
         else:
-            pick_fr, pick_en, conf = "À analyser", "To analyze", None
+            pick_fr, pick_en, market, odd, conf = "À analyser", "To analyze", "1X2", None, None
 
         matches.append(
             {
@@ -168,16 +220,15 @@ def fetch_matches(date_str: str, api_key: str):
                 "time": time_str,
                 "home": home,
                 "away": away,
+                "market": market,
                 "pickFr": pick_fr,
                 "pickEn": pick_en,
-                "odd": None,
+                "odd": odd,
                 "confidence": conf,
             }
         )
 
-    # On met les pronostics les plus confiants en haut de la page
     matches.sort(key=lambda m: (m["confidence"] or 0), reverse=True)
-    print(f"[DINEZ] Selected matches with predictions: {len(matches)}")
     return matches
 
 
