@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+import urllib.error
 import urllib.request
 
 
@@ -19,11 +20,25 @@ def fetch_matches(date_str: str, token: str):
             "User-Agent": "dinez-tips-bot/1.0",
         },
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            status = getattr(resp, "status", 200)
+            raw = resp.read().decode("utf-8")
+            data = json.loads(raw)
+            print(f"[DINEZ] HTTP {status} for {date_str}")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")[:300]
+        print(f"[DINEZ] HTTPError {e.code} for {date_str}: {body}")
+        return []
+    except Exception as e:
+        print(f"[DINEZ] Request error for {date_str}: {e}")
+        return []
+
+    raw_matches = data.get("matches", [])
+    print(f"[DINEZ] API matches count for {date_str}: {len(raw_matches)}")
 
     matches = []
-    for item in data.get("matches", []):
+    for item in raw_matches:
         utc_date = item.get("utcDate", "")
         time_str = ""
         if "T" in utc_date:
