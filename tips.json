@@ -1,6 +1,6 @@
 {
   "matchDate": "2027-01-02",
-  "updatedLabel": "02/01/2027 — 15:03",
+  "updatedLabel": "02/01/2027 — 15:09",
   "source": "api-football",
   "matches": [
     {
@@ -11,7 +11,7 @@
       "market": "Double chance",
       "pickFr": "Arsenal ou Nul (1X)",
       "pickEn": "Arsenal or Draw (1X)",
-      "odd": 1.14,
+      "odd": 1.02,
       "confidence": 100
     },
     {
@@ -22,7 +22,7 @@
       "market": "Double chance",
       "pickFr": "Liverpool ou Nul (1X)",
       "pickEn": "Liverpool or Draw (1X)",
-      "odd": 1.22,
+      "odd": 1.05,
       "confidence": 100
     },
     {
@@ -33,7 +33,7 @@
       "market": "Double chance",
       "pickFr": "Brighton ou Nul (1X)",
       "pickEn": "Brighton or Draw (1X)",
-      "odd": 1.7,
+      "odd": 1.22,
       "confidence": 90
     },
     {
@@ -44,7 +44,7 @@
       "market": "Double chance",
       "pickFr": "Brentford ou Nul (1X)",
       "pickEn": "Brentford or Draw (1X)",
-      "odd": 1.55,
+      "odd": 1.14,
       "confidence": 90
     },
     {
