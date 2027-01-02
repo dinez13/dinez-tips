@@ -11,12 +11,12 @@ def get_today_local_date():
     return now.strftime("%Y-%m-%d"), now.strftime("%d/%m/%Y — %H:%M")
 
 
-def fetch_matches(date_str: str, token: str):
-    url = f"https://api.football-data.org/v4/matches?dateFrom={date_str}&dateTo={date_str}"
+def fetch_matches(date_str: str, api_key: str):
+    url = f"https://v3.football.api-sports.io/fixtures?date={date_str}&timezone=Africa/Tunis"
     req = urllib.request.Request(
         url,
         headers={
-            "X-Auth-Token": token,
+            "x-apisports-key": api_key,
             "User-Agent": "dinez-tips-bot/1.0",
         },
     )
@@ -34,21 +34,28 @@ def fetch_matches(date_str: str, token: str):
         print(f"[DINEZ] Request error for {date_str}: {e}")
         return []
 
-    raw_matches = data.get("matches", [])
-    print(f"[DINEZ] API matches count for {date_str}: {len(raw_matches)}")
+    raw_matches = data.get("response", [])
+    print(f"[DINEZ] API-Football matches count for {date_str}: {len(raw_matches)}")
+
+    if data.get("errors"):
+        print(f"[DINEZ] API-Football errors: {data['errors']}")
 
     matches = []
     for item in raw_matches:
-        utc_date = item.get("utcDate", "")
+        fixture = item.get("fixture") or {}
+        league_info = item.get("league") or {}
+        teams = item.get("teams") or {}
+
+        utc_date = fixture.get("date", "")
         time_str = ""
         if "T" in utc_date:
             dt = datetime.datetime.fromisoformat(utc_date.replace("Z", "+00:00"))
             dt_local = dt.astimezone(datetime.timezone(datetime.timedelta(hours=1)))
             time_str = dt_local.strftime("%H:%M")
 
-        home = (item.get("homeTeam") or {}).get("name") or "TBD"
-        away = (item.get("awayTeam") or {}).get("name") or "TBD"
-        league = (item.get("competition") or {}).get("name") or "Football"
+        home = (teams.get("home") or {}).get("name") or "TBD"
+        away = (teams.get("away") or {}).get("name") or "TBD"
+        league = league_info.get("name") or "Football"
 
         matches.append(
             {
@@ -66,17 +73,17 @@ def fetch_matches(date_str: str, token: str):
 
 
 def main():
-    token = os.environ.get("FOOTBALL_DATA_TOKEN", "").strip()
-    if not token:
-        raise RuntimeError("Missing FOOTBALL_DATA_TOKEN secret in GitHub Actions.")
+    api_key = os.environ.get("API_FOOTBALL_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("Missing API_FOOTBALL_KEY secret in GitHub Actions.")
 
     today_iso, label = get_today_local_date()
-    matches = fetch_matches(today_iso, token)
+    matches = fetch_matches(today_iso, api_key)
 
     payload = {
         "matchDate": today_iso,
         "updatedLabel": label,
-        "source": "football-data.org",
+        "source": "api-football",
         "matches": matches,
     }
 
