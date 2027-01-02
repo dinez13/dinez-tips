@@ -5,31 +5,40 @@ import time
 import urllib.error
 import urllib.request
 
+# Championnats majeurs et fiables (Europe + quelques grandes ligues mondiales)
 TOP_LEAGUE_IDS = [
-    39,   # Premier League
-    140,  # La Liga
-    135,  # Serie A
-    78,   # Bundesliga
-    61,   # Ligue 1
-    2,    # Champions League
-    3,    # Europa League
-    848,  # Conference League
-    40,   # Championship
+    39,   # Premier League (Angleterre)
+    140,  # La Liga (Espagne)
+    135,  # Serie A (Italie)
+    78,   # Bundesliga (Allemagne)
+    61,   # Ligue 1 (France)
+    2,    # UEFA Champions League
+    3,    # UEFA Europa League
+    848,  # UEFA Conference League
+    88,   # Eredivisie (Pays-Bas)
+    94,   # Primeira Liga (Portugal)
+    203,  # Süper Lig (Turquie)
+    144,  # Jupiler Pro League (Belgique)
+    179,  # Premiership (Écosse)
+    40,   # Championship (Angleterre)
     45,   # FA Cup
     48,   # EFL Cup
     143,  # Copa del Rey
     137,  # Coppa Italia
     81,   # DFB Pokal
     66,   # Coupe de France
-    88,   # Eredivisie
-    94,   # Primeira Liga
-    203,  # Süper Lig
-    179,  # Premiership
-    144,  # Jupiler Pro League
+    307,  # Saudi Pro League (Arabie Saoudite)
+    71,   # Serie A (Brésil)
+    128,  # Liga Profesional (Argentine)
+    253,  # MLS (USA)
 ]
 
-MAX_MATCHES = 6
-REQUEST_DELAY = 7.0  # Pause anti-429 entre chaque appel API-Football
+CANDIDATES_TO_SCAN = 10  # Matchs analysés (répartis dans des ligues différentes)
+MAX_PER_LEAGUE = 1       # 1 match max par championnat (passe à 2 si tu veux)
+FINAL_PICKS = 5          # Nombre de matchs gardés pour le combiné (4 ou 5)
+MIN_ODD = 1.35           # Cote minimale par match
+MAX_ODD = 2.25           # Cote maximale par match
+REQUEST_DELAY = 7.0      # Pause anti-429 entre chaque appel API-Football
 
 
 def get_today_local_date():
@@ -135,53 +144,45 @@ def extract_odds_map(fixture_id: int, api_key: str):
     return odds_map
 
 
-def build_mixed_pick(fixture_id: int, api_key: str, home: str, away: str):
+def build_value_pick(fixture_id: int, api_key: str, home: str, away: str):
     url = f"https://v3.football.api-sports.io/predictions?fixture={fixture_id}"
     status, data = api_get(url, api_key)
     odds_map = extract_odds_map(fixture_id, api_key)
 
-    if status != 200 or not data or not (data.get("response") or []):
-        if odds_map["1"] and (not odds_map["2"] or odds_map["1"] <= odds_map["2"]):
-            return f"{home} ou Nul (1X)", f"{home} or Draw (1X)", "Double chance", odds_map["1X"] or odds_map["1"], None
-        if odds_map["2"]:
-            return f"{away} ou Nul (X2)", f"{away} or Draw (X2)", "Double chance", odds_map["X2"] or odds_map["2"], None
+    p_home = p_draw = p_away = 0
+    under_over = ""
+
+    if status == 200 and data and (data.get("response") or []):
+        item = data["response"][0]
+        pred = item.get("predictions") or {}
+        percent = pred.get("percent") or {}
+        under_over = (pred.get("under_over") or "").strip()
+        p_home = parse_percent(percent.get("home"))
+        p_draw = parse_percent(percent.get("draw"))
+        p_away = parse_percent(percent.get("away"))
+
+    all_options = [
+        ("1X2", f"Victoire {home}", f"{home} Win", odds_map["1"], p_home),
+        ("1X2", f"Victoire {away}", f"{away} Win", odds_map["2"], p_away),
+        ("Double chance", f"{home} ou Nul (1X)", f"{home} or Draw (1X)", odds_map["1X"], p_home + p_draw),
+        ("Double chance", f"{away} ou Nul (X2)", f"{away} or Draw (X2)", odds_map["X2"], p_away + p_draw),
+        ("Buts", "+2.5 buts", "Over 2.5 Goals", odds_map["over_25"], 68 if ("+2.5" in under_over or "+3.5" in under_over) else 52),
+        ("GG / BTTS", "Les 2 équipes marquent (GG)", "Both Teams to Score", odds_map["gg_yes"], 66 if (p_home >= 30 and p_away >= 30) else 50),
+    ]
+
+    with_odds = [opt for opt in all_options if opt[3] is not None]
+    if not with_odds:
         return "À analyser", "To analyze", "1X2", None, None
 
-    item = data["response"][0]
-    pred = item.get("predictions") or {}
-    percent = pred.get("percent") or {}
-    under_over = (pred.get("under_over") or "").strip()
+    in_zone = [opt for opt in with_odds if MIN_ODD <= opt[3] <= MAX_ODD]
 
-    p_home = parse_percent(percent.get("home"))
-    p_draw = parse_percent(percent.get("draw"))
-    p_away = parse_percent(percent.get("away"))
+    if in_zone:
+        in_zone.sort(key=lambda o: (o[4], o[3]), reverse=True)
+        market, pick_fr, pick_en, odd, conf = in_zone[0]
+        return pick_fr, pick_en, market, odd, conf
 
-    candidates = []
-
-    if p_home >= 50:
-        candidates.append((p_home, "1X2", f"Victoire {home}", f"{home} Win", odds_map["1"]))
-    if p_away >= 50:
-        candidates.append((p_away, "1X2", f"Victoire {away}", f"{away} Win", odds_map["2"]))
-
-    if p_home + p_draw >= 62:
-        candidates.append((p_home + p_draw, "Double chance", f"{home} ou Nul (1X)", f"{home} or Draw (1X)", odds_map["1X"] or odds_map["1"]))
-    if p_away + p_draw >= 62:
-        candidates.append((p_away + p_draw, "Double chance", f"{away} ou Nul (X2)", f"{away} or Draw (X2)", odds_map["X2"] or odds_map["2"]))
-
-    if ("+2.5" in under_over or "+3.5" in under_over) and odds_map["over_25"]:
-        candidates.append((66, "Buts", "+2.5 buts", "Over 2.5 Goals", odds_map["over_25"]))
-
-    if p_home >= 30 and p_away >= 30 and odds_map["gg_yes"]:
-        candidates.append((64, "GG / BTTS", "Les 2 équipes marquent (GG)", "Both Teams to Score", odds_map["gg_yes"]))
-
-    if not candidates:
-        if p_home >= p_away:
-            return f"{home} ou Nul (1X)", f"{home} or Draw (1X)", "Double chance", odds_map["1X"] or odds_map["1"], p_home + p_draw
-        else:
-            return f"{away} ou Nul (X2)", f"{away} or Draw (X2)", "Double chance", odds_map["X2"] or odds_map["2"], p_away + p_draw
-
-    candidates.sort(key=lambda c: (1 if c[4] is not None else 0, c[0]), reverse=True)
-    conf, market, pick_fr, pick_en, odd = candidates[0]
+    with_odds.sort(key=lambda o: abs(o[3] - 1.50))
+    market, pick_fr, pick_en, odd, conf = with_odds[0]
     return pick_fr, pick_en, market, odd, conf
 
 
@@ -218,37 +219,73 @@ def fetch_matches(date_str: str, api_key: str):
         league = league_info.get("name") or "Football"
         priority = TOP_LEAGUE_IDS.index(league_id)
 
-        filtered.append((priority, time_str, fixture_id, league, home, away))
+        filtered.append((priority, time_str, fixture_id, league_id, league, home, away))
 
     filtered.sort(key=lambda x: (x[0], x[1]))
-    top_candidates = filtered[:MAX_MATCHES]
+
+    # Passe 1 : 1 match maximum par championnat pour varier partout
+    top_candidates = []
+    league_counts = {}
+    for row in filtered:
+        lid = row[3]
+        if league_counts.get(lid, 0) < MAX_PER_LEAGUE:
+            top_candidates.append(row)
+            league_counts[lid] = league_counts.get(lid, 0) + 1
+            if len(top_candidates) >= CANDIDATES_TO_SCAN:
+                break
+
+    # Passe 2 : s'il n'y a pas assez de ligues différentes aujourd'hui, on complète
+    if len(top_candidates) < CANDIDATES_TO_SCAN:
+        chosen_ids = {r[2] for r in top_candidates}
+        for row in filtered:
+            if row[2] not in chosen_ids:
+                top_candidates.append(row)
+                chosen_ids.add(row[2])
+                if len(top_candidates) >= CANDIDATES_TO_SCAN:
+                    break
+
+    print(f"[DINEZ] Scanning {len(top_candidates)} diversified matches across {len(league_counts)} leagues")
 
     matches = []
-    for _, time_str, fixture_id, league, home, away in top_candidates:
+    for _, time_str, fixture_id, _, league, home, away in top_candidates:
         if fixture_id:
-            pick_fr, pick_en, market, odd, conf = build_mixed_pick(fixture_id, api_key, home, away)
+            pick_fr, pick_en, market, odd, conf = build_value_pick(fixture_id, api_key, home, away)
         else:
             pick_fr, pick_en, market, odd, conf = "À analyser", "To analyze", "1X2", None, None
 
-        matches.append(
-            {
-                "league": league,
-                "time": time_str,
-                "home": home,
-                "away": away,
-                "market": market,
-                "pickFr": pick_fr,
-                "pickEn": pick_en,
-                "odd": odd,
-                "confidence": conf,
-            }
-        )
+        if odd is not None:
+            matches.append(
+                {
+                    "league": league,
+                    "time": time_str,
+                    "home": home,
+                    "away": away,
+                    "market": market,
+                    "pickFr": pick_fr,
+                    "pickEn": pick_en,
+                    "odd": odd,
+                    "confidence": conf,
+                }
+            )
 
-    matches.sort(key=lambda m: (1 if m["odd"] is not None else 0, m["confidence"] or 0), reverse=True)
-    with_odd = sum(1 for m in matches if m["odd"] is not None)
-    analyzed = sum(1 for m in matches if m["pickFr"] == "À analyser")
-    print(f"[DINEZ] Done: {len(matches)} matches, {with_odd} with odd, {analyzed} analyzed")
-    return matches
+    matches.sort(
+        key=lambda m: (
+            1 if (MIN_ODD <= m["odd"] <= MAX_ODD) else 0,
+            m["confidence"] or 0,
+            m["odd"],
+        ),
+        reverse=True,
+    )
+    selected = matches[:FINAL_PICKS]
+
+    total_odd = 1.0
+    for m in selected:
+        total_odd *= m["odd"]
+
+    print(
+        f"[DINEZ] Done: {len(selected)} picks selected | Combined odd: {total_odd:.2f}"
+    )
+    return selected
 
 
 def main():
