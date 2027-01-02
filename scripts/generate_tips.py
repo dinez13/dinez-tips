@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 
@@ -27,7 +28,8 @@ TOP_LEAGUE_IDS = [
     144,  # Jupiler Pro League
 ]
 
-MAX_MATCHES = 8
+MAX_MATCHES = 6
+REQUEST_DELAY = 7.0  # Pause anti-429 entre chaque appel API-Football
 
 
 def get_today_local_date():
@@ -36,7 +38,7 @@ def get_today_local_date():
     return now.strftime("%Y-%m-%d"), now.strftime("%d/%m/%Y — %H:%M")
 
 
-def api_get(url: str, api_key: str):
+def api_get(url: str, api_key: str, retries: int = 2):
     req = urllib.request.Request(
         url,
         headers={
@@ -44,18 +46,25 @@ def api_get(url: str, api_key: str):
             "User-Agent": "dinez-tips-bot/1.0",
         },
     )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            status = getattr(resp, "status", 200)
-            raw = resp.read().decode("utf-8")
-            return status, json.loads(raw)
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="replace")[:300]
-        print(f"[DINEZ] HTTPError {e.code} on {url}: {body}")
-        return e.code, None
-    except Exception as e:
-        print(f"[DINEZ] Request error on {url}: {e}")
-        return 0, None
+    for attempt in range(retries + 1):
+        time.sleep(REQUEST_DELAY)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                status = getattr(resp, "status", 200)
+                raw = resp.read().decode("utf-8")
+                return status, json.loads(raw)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace")[:300]
+            if e.code == 429 and attempt < retries:
+                print(f"[DINEZ] 429 rate limit, waiting 15s (retry {attempt + 1}/{retries})...")
+                time.sleep(15)
+                continue
+            print(f"[DINEZ] HTTPError {e.code} on {url}: {body}")
+            return e.code, None
+        except Exception as e:
+            print(f"[DINEZ] Request error on {url}: {e}")
+            return 0, None
+    return 429, None
 
 
 def parse_percent(val):
@@ -75,7 +84,6 @@ def parse_float(val):
 
 
 def extract_odds_map(fixture_id: int, api_key: str):
-    """Parcourt tous les bookmakers disponibles pour éviter les cotes vides."""
     url = f"https://v3.football.api-sports.io/odds?fixture={fixture_id}"
     status, data = api_get(url, api_key)
     odds_map = {"1": None, "X": None, "2": None, "1X": None, "X2": None, "over_25": None, "gg_yes": None}
@@ -87,7 +95,6 @@ def extract_odds_map(fixture_id: int, api_key: str):
         return odds_map
 
     bookmakers = resp_list[0].get("bookmakers") or []
-    # Met Bet365 en premier s'il existe, puis tous les autres en secours
     bookmakers.sort(key=lambda b: 0 if "bet365" in (b.get("name") or "").lower() else 1)
 
     for chosen in bookmakers:
@@ -134,7 +141,6 @@ def build_mixed_pick(fixture_id: int, api_key: str, home: str, away: str):
     odds_map = extract_odds_map(fixture_id, api_key)
 
     if status != 200 or not data or not (data.get("response") or []):
-        # Secours si /predictions est vide mais qu'une cote existe
         if odds_map["1"] and (not odds_map["2"] or odds_map["1"] <= odds_map["2"]):
             return f"{home} ou Nul (1X)", f"{home} or Draw (1X)", "Double chance", odds_map["1X"] or odds_map["1"], None
         if odds_map["2"]:
@@ -152,34 +158,28 @@ def build_mixed_pick(fixture_id: int, api_key: str, home: str, away: str):
 
     candidates = []
 
-    # 1. Victoire franche (1 ou 2)
     if p_home >= 50:
         candidates.append((p_home, "1X2", f"Victoire {home}", f"{home} Win", odds_map["1"]))
     if p_away >= 50:
         candidates.append((p_away, "1X2", f"Victoire {away}", f"{away} Win", odds_map["2"]))
 
-    # 2. Double chance (1X ou X2)
     if p_home + p_draw >= 62:
         candidates.append((p_home + p_draw, "Double chance", f"{home} ou Nul (1X)", f"{home} or Draw (1X)", odds_map["1X"] or odds_map["1"]))
     if p_away + p_draw >= 62:
         candidates.append((p_away + p_draw, "Double chance", f"{away} ou Nul (X2)", f"{away} or Draw (X2)", odds_map["X2"] or odds_map["2"]))
 
-    # 3. Plus de 2.5 buts
     if ("+2.5" in under_over or "+3.5" in under_over) and odds_map["over_25"]:
         candidates.append((66, "Buts", "+2.5 buts", "Over 2.5 Goals", odds_map["over_25"]))
 
-    # 4. GG (les 2 équipes marquent)
     if p_home >= 30 and p_away >= 30 and odds_map["gg_yes"]:
         candidates.append((64, "GG / BTTS", "Les 2 équipes marquent (GG)", "Both Teams to Score", odds_map["gg_yes"]))
 
-    # 5. Filet de sécurité : on ne laisse jamais un match bloqué sur "À analyser"
     if not candidates:
         if p_home >= p_away:
             return f"{home} ou Nul (1X)", f"{home} or Draw (1X)", "Double chance", odds_map["1X"] or odds_map["1"], p_home + p_draw
         else:
             return f"{away} ou Nul (X2)", f"{away} or Draw (X2)", "Double chance", odds_map["X2"] or odds_map["2"], p_away + p_draw
 
-    # On privilégie les candidats qui ONT une cote, puis la meilleure confiance
     candidates.sort(key=lambda c: (1 if c[4] is not None else 0, c[0]), reverse=True)
     conf, market, pick_fr, pick_en, odd = candidates[0]
     return pick_fr, pick_en, market, odd, conf
@@ -245,6 +245,9 @@ def fetch_matches(date_str: str, api_key: str):
         )
 
     matches.sort(key=lambda m: (1 if m["odd"] is not None else 0, m["confidence"] or 0), reverse=True)
+    with_odd = sum(1 for m in matches if m["odd"] is not None)
+    analyzed = sum(1 for m in matches if m["pickFr"] == "À analyser")
+    print(f"[DINEZ] Done: {len(matches)} matches, {with_odd} with odd, {analyzed} analyzed")
     return matches
 
 
