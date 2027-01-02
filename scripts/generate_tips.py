@@ -4,6 +4,32 @@ import os
 import urllib.error
 import urllib.request
 
+# IDs officiels des grandes ligues/coupes sur API-Football (triées par priorité)
+TOP_LEAGUE_IDS = [
+    39,   # Premier League (Angleterre)
+    140,  # La Liga (Espagne)
+    135,  # Serie A (Italie)
+    78,   # Bundesliga (Allemagne)
+    61,   # Ligue 1 (France)
+    2,    # UEFA Champions League
+    3,    # UEFA Europa League
+    848,  # UEFA Conference League
+    40,   # Championship (Angleterre)
+    45,   # FA Cup
+    48,   # EFL Cup
+    143,  # Copa del Rey
+    137,  # Coppa Italia
+    81,   # DFB Pokal
+    66,   # Coupe de France
+    88,   # Eredivisie (Pays-Bas)
+    94,   # Primeira Liga (Portugal)
+    203,  # Süper Lig (Turquie)
+    179,  # Premiership (Écosse)
+    144,  # Jupiler Pro League (Belgique)
+]
+
+MAX_MATCHES = 8  # Tu peux changer entre 5 et 10 si tu veux
+
 
 def get_today_local_date():
     tz = datetime.timezone(datetime.timedelta(hours=1))
@@ -35,15 +61,20 @@ def fetch_matches(date_str: str, api_key: str):
         return []
 
     raw_matches = data.get("response", [])
-    print(f"[DINEZ] API-Football matches count for {date_str}: {len(raw_matches)}")
+    print(f"[DINEZ] API-Football total matches for {date_str}: {len(raw_matches)}")
 
     if data.get("errors"):
         print(f"[DINEZ] API-Football errors: {data['errors']}")
 
-    matches = []
+    # On garde uniquement les grandes ligues
+    filtered = []
     for item in raw_matches:
-        fixture = item.get("fixture") or {}
         league_info = item.get("league") or {}
+        league_id = league_info.get("id")
+        if league_id not in TOP_LEAGUE_IDS:
+            continue
+
+        fixture = item.get("fixture") or {}
         teams = item.get("teams") or {}
 
         utc_date = fixture.get("date", "")
@@ -57,19 +88,32 @@ def fetch_matches(date_str: str, api_key: str):
         away = (teams.get("away") or {}).get("name") or "TBD"
         league = league_info.get("name") or "Football"
 
-        matches.append(
-            {
-                "league": league,
-                "time": time_str,
-                "home": home,
-                "away": away,
-                "pickFr": "À analyser",
-                "pickEn": "To analyze",
-                "odd": None,
-                "confidence": None,
-            }
+        priority = TOP_LEAGUE_IDS.index(league_id)
+
+        filtered.append(
+            (
+                priority,
+                time_str,
+                {
+                    "league": league,
+                    "time": time_str,
+                    "home": home,
+                    "away": away,
+                    "pickFr": "À analyser",
+                    "pickEn": "To analyze",
+                    "odd": None,
+                    "confidence": None,
+                },
+            )
         )
-    return matches
+
+    # Tri par importance de la ligue, puis par heure
+    filtered.sort(key=lambda x: (x[0], x[1]))
+
+    # On garde au maximum MAX_MATCHES matchs
+    selected = [m[2] for m in filtered[:MAX_MATCHES]]
+    print(f"[DINEZ] Selected top matches for {date_str}: {len(selected)}")
+    return selected
 
 
 def main():
