@@ -75,10 +75,10 @@ def parse_float(val):
 
 
 def extract_odds_map(fixture_id: int, api_key: str):
-    """Récupère un dictionnaire simple des cotes principales (1X2, O/U 2.5, BTTS)."""
+    """Parcourt tous les bookmakers disponibles pour éviter les cotes vides."""
     url = f"https://v3.football.api-sports.io/odds?fixture={fixture_id}"
     status, data = api_get(url, api_key)
-    odds_map = {"1": None, "X": None, "2": None, "over_25": None, "gg_yes": None}
+    odds_map = {"1": None, "X": None, "2": None, "1X": None, "X2": None, "over_25": None, "gg_yes": None}
     if status != 200 or not data:
         return odds_map
 
@@ -87,38 +87,43 @@ def extract_odds_map(fixture_id: int, api_key: str):
         return odds_map
 
     bookmakers = resp_list[0].get("bookmakers") or []
-    if not bookmakers:
-        return odds_map
+    # Met Bet365 en premier s'il existe, puis tous les autres en secours
+    bookmakers.sort(key=lambda b: 0 if "bet365" in (b.get("name") or "").lower() else 1)
 
-    # Préférer Bet365 si présent, sinon le premier bookmaker
-    chosen = next(
-        (b for b in bookmakers if "bet365" in (b.get("name") or "").lower()),
-        bookmakers[0],
-    )
+    for chosen in bookmakers:
+        for bet in chosen.get("bets") or []:
+            name = (bet.get("name") or "").lower()
+            values = bet.get("values") or []
 
-    for bet in chosen.get("bets") or []:
-        name = (bet.get("name") or "").lower()
-        values = bet.get("values") or []
+            if "match winner" in name:
+                for v in values:
+                    val = str(v.get("value"))
+                    odd = parse_float(v.get("odd"))
+                    if val in ("Home", "1") and odds_map["1"] is None:
+                        odds_map["1"] = odd
+                    elif val in ("Draw", "X") and odds_map["X"] is None:
+                        odds_map["X"] = odd
+                    elif val in ("Away", "2") and odds_map["2"] is None:
+                        odds_map["2"] = odd
 
-        if "match winner" in name:
-            for v in values:
-                val = str(v.get("value"))
-                if val in ("Home", "1"):
-                    odds_map["1"] = parse_float(v.get("odd"))
-                elif val in ("Draw", "X"):
-                    odds_map["X"] = parse_float(v.get("odd"))
-                elif val in ("Away", "2"):
-                    odds_map["2"] = parse_float(v.get("odd"))
+            elif "double chance" in name:
+                for v in values:
+                    val = str(v.get("value")).lower()
+                    odd = parse_float(v.get("odd"))
+                    if val in ("home/draw", "1x") and odds_map["1X"] is None:
+                        odds_map["1X"] = odd
+                    elif val in ("draw/away", "x2") and odds_map["X2"] is None:
+                        odds_map["X2"] = odd
 
-        elif "goals over/under" in name:
-            for v in values:
-                if str(v.get("value")).lower() == "over 2.5":
-                    odds_map["over_25"] = parse_float(v.get("odd"))
+            elif "goals over/under" in name:
+                for v in values:
+                    if str(v.get("value")).lower() == "over 2.5" and odds_map["over_25"] is None:
+                        odds_map["over_25"] = parse_float(v.get("odd"))
 
-        elif "both teams score" in name:
-            for v in values:
-                if str(v.get("value")).lower() == "yes":
-                    odds_map["gg_yes"] = parse_float(v.get("odd"))
+            elif "both teams score" in name:
+                for v in values:
+                    if str(v.get("value")).lower() == "yes" and odds_map["gg_yes"] is None:
+                        odds_map["gg_yes"] = parse_float(v.get("odd"))
 
     return odds_map
 
@@ -129,7 +134,12 @@ def build_mixed_pick(fixture_id: int, api_key: str, home: str, away: str):
     odds_map = extract_odds_map(fixture_id, api_key)
 
     if status != 200 or not data or not (data.get("response") or []):
-        return "À analyser", "To analyze", "1X2", odds_map["1"], None
+        # Secours si /predictions est vide mais qu'une cote existe
+        if odds_map["1"] and (not odds_map["2"] or odds_map["1"] <= odds_map["2"]):
+            return f"{home} ou Nul (1X)", f"{home} or Draw (1X)", "Double chance", odds_map["1X"] or odds_map["1"], None
+        if odds_map["2"]:
+            return f"{away} ou Nul (X2)", f"{away} or Draw (X2)", "Double chance", odds_map["X2"] or odds_map["2"], None
+        return "À analyser", "To analyze", "1X2", None, None
 
     item = data["response"][0]
     pred = item.get("predictions") or {}
@@ -140,31 +150,37 @@ def build_mixed_pick(fixture_id: int, api_key: str, home: str, away: str):
     p_draw = parse_percent(percent.get("draw"))
     p_away = parse_percent(percent.get("away"))
 
-    # Choix varié selon la confiance et les cotes disponibles
     candidates = []
 
-    if p_home >= 55:
+    # 1. Victoire franche (1 ou 2)
+    if p_home >= 50:
         candidates.append((p_home, "1X2", f"Victoire {home}", f"{home} Win", odds_map["1"]))
-    elif p_home + p_draw >= 70:
-        candidates.append((p_home + p_draw, "Double chance", f"{home} ou Nul (1X)", f"{home} or Draw (1X)", odds_map["1"]))
-
-    if p_away >= 55:
+    if p_away >= 50:
         candidates.append((p_away, "1X2", f"Victoire {away}", f"{away} Win", odds_map["2"]))
-    elif p_away + p_draw >= 70:
-        candidates.append((p_away + p_draw, "Double chance", f"{away} ou Nul (X2)", f"{away} or Draw (X2)", odds_map["2"]))
 
-    if under_over == "+2.5" and odds_map["over_25"]:
+    # 2. Double chance (1X ou X2)
+    if p_home + p_draw >= 62:
+        candidates.append((p_home + p_draw, "Double chance", f"{home} ou Nul (1X)", f"{home} or Draw (1X)", odds_map["1X"] or odds_map["1"]))
+    if p_away + p_draw >= 62:
+        candidates.append((p_away + p_draw, "Double chance", f"{away} ou Nul (X2)", f"{away} or Draw (X2)", odds_map["X2"] or odds_map["2"]))
+
+    # 3. Plus de 2.5 buts
+    if ("+2.5" in under_over or "+3.5" in under_over) and odds_map["over_25"]:
         candidates.append((66, "Buts", "+2.5 buts", "Over 2.5 Goals", odds_map["over_25"]))
 
-    if p_home >= 40 and p_away >= 40 and odds_map["gg_yes"]:
+    # 4. GG (les 2 équipes marquent)
+    if p_home >= 30 and p_away >= 30 and odds_map["gg_yes"]:
         candidates.append((64, "GG / BTTS", "Les 2 équipes marquent (GG)", "Both Teams to Score", odds_map["gg_yes"]))
 
+    # 5. Filet de sécurité : on ne laisse jamais un match bloqué sur "À analyser"
     if not candidates:
-        best_p = max(p_home, p_draw, p_away) or None
-        return "À analyser", "To analyze", "1X2", odds_map["1"], best_p
+        if p_home >= p_away:
+            return f"{home} ou Nul (1X)", f"{home} or Draw (1X)", "Double chance", odds_map["1X"] or odds_map["1"], p_home + p_draw
+        else:
+            return f"{away} ou Nul (X2)", f"{away} or Draw (X2)", "Double chance", odds_map["X2"] or odds_map["2"], p_away + p_draw
 
-    # Évite d'empiler le même marché si une cote manque, et privilégie la meilleure confiance
-    candidates.sort(key=lambda c: (c[0], 1 if c[4] else 0), reverse=True)
+    # On privilégie les candidats qui ONT une cote, puis la meilleure confiance
+    candidates.sort(key=lambda c: (1 if c[4] is not None else 0, c[0]), reverse=True)
     conf, market, pick_fr, pick_en, odd = candidates[0]
     return pick_fr, pick_en, market, odd, conf
 
@@ -228,7 +244,7 @@ def fetch_matches(date_str: str, api_key: str):
             }
         )
 
-    matches.sort(key=lambda m: (m["confidence"] or 0), reverse=True)
+    matches.sort(key=lambda m: (1 if m["odd"] is not None else 0, m["confidence"] or 0), reverse=True)
     return matches
 
 
