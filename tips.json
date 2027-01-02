@@ -1,62 +1,19 @@
 {
   "matchDate": "2027-01-02",
-  "updatedLabel": "02/01/2027 — 16:58",
-  "source": "api-football",
+  "updatedLabel": "02/01/2027 — 18:12",
+  "source": "api-football-strict",
   "matches": [
     {
-      "league": "Serie A",
-      "time": "12:30",
-      "home": "Cagliari",
-      "away": "Genoa",
+      "league": "Premier League",
+      "leagueId": 39,
+      "time": "18:30",
+      "home": "Bournemouth",
+      "away": "Aston Villa",
       "market": "Double chance",
-      "pickFr": "Genoa ou Nul (X2)",
-      "pickEn": "Genoa or Draw (X2)",
-      "odd": 1.44,
-      "confidence": 90
-    },
-    {
-      "league": "Ligue 1",
-      "time": "17:00",
-      "home": "Stade Brestois 29",
-      "away": "Marseille",
-      "market": "Double chance",
-      "pickFr": "Marseille ou Nul (X2)",
-      "pickEn": "Marseille or Draw (X2)",
-      "odd": 1.4,
-      "confidence": 90
-    },
-    {
-      "league": "Pro League",
-      "time": "14:30",
-      "home": "Al-Faisaly FC",
-      "away": "Al Riyadh",
-      "market": "Double chance",
-      "pickFr": "Al-Faisaly FC ou Nul (1X)",
-      "pickEn": "Al-Faisaly FC or Draw (1X)",
-      "odd": 1.4,
-      "confidence": 90
-    },
-    {
-      "league": "Premiership",
-      "time": "13:30",
-      "home": "Dundee",
-      "away": "Dundee Utd",
-      "market": "Double chance",
-      "pickFr": "Dundee Utd ou Nul (X2)",
-      "pickEn": "Dundee Utd or Draw (X2)",
-      "odd": 1.36,
-      "confidence": 90
-    },
-    {
-      "league": "La Liga",
-      "time": "14:00",
-      "home": "Rayo Vallecano",
-      "away": "Atletico Madrid",
-      "market": "Double chance",
-      "pickFr": "Rayo Vallecano ou Nul (1X)",
-      "pickEn": "Rayo Vallecano or Draw (1X)",
-      "odd": 2.2,
-      "confidence": 55
+      "pickFr": "Aston Villa ou Nul (X2)",
+      "pickEn": "Aston Villa or Draw (X2)",
+      "odd": 1.7,
+      "confidence": 85
     }
   ]
 }
